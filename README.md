@@ -151,7 +151,9 @@ The package is two files: `zotero_mcp/server.py` (the MCP server, ~1300 lines) a
 
 ## Origin
 
-Extracted from a private Obsidian + Zotero + Claude Code research workflow. The server is generic and isn't tied to any particular vault structure or research domain.
+Extracted from [lit-assistant](https://github.com/ppavlidis/lit-assistant), an Obsidian + Zotero + Claude Code research workflow framework. lit-assistant uses zotero-mcp alongside [biolit](https://github.com/rachadele/biolit) (literature screening) and a set of Claude Code skills for deep dives, citation cleanup, systematic reviews, and source audits. If you're building a research workflow around Claude Code, take a look — the patterns there may be more useful than this server in isolation.
+
+The server itself is generic and isn't tied to any particular vault structure or research domain.
 
 ## License
 
