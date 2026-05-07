@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zotero-mcp"
+version = "0.1.0"
+description = "An MCP server for the Zotero Web API — search, add, update, and manage Zotero items from any MCP-compatible client."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Paul Pavlidis" },
+]
+keywords = ["zotero", "mcp", "model-context-protocol", "bibliography", "research", "claude"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "mcp>=1.0",
+    "requests>=2.31",
+    "urllib3>=2.0",
+]
+
+[project.optional-dependencies]
+windows = ["keyring>=24.0"]
+
+[project.scripts]
+zotero-mcp = "zotero_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/ppavlidis/zotero-mcp"
+Repository = "https://github.com/ppavlidis/zotero-mcp"
+Issues = "https://github.com/ppavlidis/zotero-mcp/issues"
+
+[tool.setuptools.packages.find]
+include = ["zotero_mcp*"]
