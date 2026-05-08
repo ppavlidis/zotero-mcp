@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zotero-mcp"
-version = "0.1.0"
+version = "1.0.0"
 description = "An MCP server for the Zotero Web API — search, add, update, and manage Zotero items from any MCP-compatible client."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["zotero", "mcp", "model-context-protocol", "bibliography", "research", "claude"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
