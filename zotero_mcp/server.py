@@ -219,6 +219,60 @@ def _fetch_crossref_metadata(doi: str) -> dict | None:
     }
 
 
+def _fetch_arxiv_metadata(doi_or_id: str) -> dict | None:
+    """Fetch metadata from the arXiv API.
+
+    Accepts either a DataCite-style arXiv DOI (10.48550/arXiv.XXXX.YYYYY) or a
+    bare arXiv ID (XXXX.YYYYY). Returns a Zotero-ready preprint item dict, or
+    None on failure.
+    """
+    m = re.search(r"(?:arXiv[:\.\/])?(\d{4}\.\d{4,5})(?:v\d+)?", doi_or_id, re.IGNORECASE)
+    if not m:
+        return None
+    arxiv_id = m.group(1)
+    try:
+        r = SESSION.get(
+            f"http://export.arxiv.org/api/query?id_list={arxiv_id}",
+            headers={"User-Agent": "zotero-mcp/1.0"},
+            timeout=15,
+        )
+        r.raise_for_status()
+    except Exception:
+        return None
+    ns = {"a": "http://www.w3.org/2005/Atom", "ax": "http://arxiv.org/schemas/atom"}
+    root = ET.fromstring(r.content)
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        return None
+    title = (entry.findtext("a:title", default="", namespaces=ns) or "").strip()
+    title = re.sub(r"\s+", " ", title)
+    abstract = (entry.findtext("a:summary", default="", namespaces=ns) or "").strip()
+    abstract = re.sub(r"\s+", " ", abstract)
+    published = entry.findtext("a:published", default="", namespaces=ns) or ""
+    year = published[:4] if published else ""
+    creators = []
+    for author in entry.findall("a:author", ns):
+        name = (author.findtext("a:name", default="", namespaces=ns) or "").strip()
+        if not name:
+            continue
+        parts = name.rsplit(" ", 1)
+        if len(parts) == 2:
+            creators.append({"creatorType": "author", "firstName": parts[0], "lastName": parts[1]})
+        else:
+            creators.append({"creatorType": "author", "name": name})
+    return {
+        "itemType": "preprint",
+        "title": title,
+        "creators": creators,
+        "repository": "arXiv",
+        "archiveID": f"arXiv:{arxiv_id}",
+        "date": year,
+        "DOI": f"10.48550/arXiv.{arxiv_id}",
+        "url": f"https://arxiv.org/abs/{arxiv_id}",
+        "abstractNote": abstract,
+    }
+
+
 def _fetch_pubmed_abstract_by_doi(doi: str) -> str | None:
     """Look up a DOI's PMID via NCBI ID converter, then fetch its abstract."""
     r = SESSION.get(
@@ -632,12 +686,16 @@ def add_paper(
         if meta and doi and not meta.get("DOI"):
             meta["DOI"] = doi
     if not meta and doi:
-        meta = _fetch_crossref_metadata(doi)
-        # Try PubMed abstract if CrossRef abstract is short
-        if meta and len(meta.get("abstractNote", "")) < MIN_ABSTRACT_LEN:
-            pm_abstract = _fetch_pubmed_abstract_by_doi(doi)
-            if pm_abstract and len(pm_abstract) > len(meta.get("abstractNote", "")):
-                meta["abstractNote"] = pm_abstract
+        # arXiv DOIs aren't in CrossRef — go straight to the arXiv API.
+        if doi.lower().startswith("10.48550/arxiv."):
+            meta = _fetch_arxiv_metadata(doi)
+        else:
+            meta = _fetch_crossref_metadata(doi)
+            # Try PubMed abstract if CrossRef abstract is short
+            if meta and len(meta.get("abstractNote", "")) < MIN_ABSTRACT_LEN:
+                pm_abstract = _fetch_pubmed_abstract_by_doi(doi)
+                if pm_abstract and len(pm_abstract) > len(meta.get("abstractNote", "")):
+                    meta["abstractNote"] = pm_abstract
 
     if not meta:
         return {"status": "error", "message": f"No metadata found for {label}"}
