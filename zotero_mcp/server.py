@@ -92,6 +92,23 @@ def _api_base(group_id: str = "") -> str:
 
 # ── Internal helpers ─────────────────────────────────────────────────────
 
+def _all_text(el) -> str:
+    """Full text of a PubMed XML element, including any nested markup.
+
+    PubMed marks up gene names, species and loci inline:
+
+        <ArticleTitle><i>16p11.2</i> microdeletion enhances …</ArticleTitle>
+
+    ElementTree's ``.text`` / ``findtext()`` return only the text before the
+    first child element, so such a record yields an empty title (when the
+    markup leads) or an abstract truncated mid-sentence. Joining ``itertext()``
+    keeps the whole string.
+    """
+    if el is None:
+        return ""
+    return " ".join("".join(el.itertext()).split())
+
+
 def _fetch_pubmed_metadata(pmids: list[str]) -> dict[str, dict]:
     """Fetch metadata from PubMed efetch for a batch of PMIDs.
 
@@ -122,9 +139,12 @@ def _fetch_pubmed_metadata(pmids: list[str]) -> dict[str, dict]:
                     doi = aid.text.strip()
                     break
 
-            title = (article.findtext(".//ArticleTitle") or "").strip()
-            # Detect truncated title: real titles end with punctuation or a closing bracket/quote
-            if title and title[-1] not in ".!?:\"'])" and doi:
+            title = _all_text(article.find(".//ArticleTitle"))
+            # Detect a truncated or missing title: real titles end with punctuation
+            # or a closing bracket/quote. The empty case must trigger the fallback
+            # too — it previously did not, so a record whose title *began* with
+            # markup was created in Zotero with no title at all.
+            if (not title or title[-1] not in ".!?:\"'])") and doi:
                 cr = _fetch_crossref_metadata(doi)
                 if cr and cr.get("title"):
                     title = cr["title"]
@@ -151,7 +171,7 @@ def _fetch_pubmed_metadata(pmids: list[str]) -> dict[str, dict]:
             abstract_parts = []
             for node in article.findall(".//AbstractText"):
                 label = node.get("Label", "")
-                text = (node.text or "").strip()
+                text = _all_text(node)
                 if label and label.upper() not in ("UNLABELLED", "ABSTRACT"):
                     abstract_parts.append(f"{label}: {text}")
                 elif text:
@@ -226,7 +246,11 @@ def _fetch_arxiv_metadata(doi_or_id: str) -> dict | None:
     bare arXiv ID (XXXX.YYYYY). Returns a Zotero-ready preprint item dict, or
     None on failure.
     """
+    # New-format arXiv ID (1234.56789) or old-format (cs/0102016, q-bio.NC/0407023).
     m = re.search(r"(?:arXiv[:\.\/])?(\d{4}\.\d{4,5})(?:v\d+)?", doi_or_id, re.IGNORECASE)
+    if not m:
+        m = re.search(r"(?:arXiv[:\.\/])?([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?",
+                      doi_or_id, re.IGNORECASE)
     if not m:
         return None
     arxiv_id = m.group(1)
@@ -273,6 +297,92 @@ def _fetch_arxiv_metadata(doi_or_id: str) -> dict | None:
     }
 
 
+def _pmcid_to_pmid(pmcid: str) -> str | None:
+    """Resolve a PMCID (e.g. 'PMC1234567') to a PMID via NCBI ID Converter."""
+    try:
+        r = SESSION.get(
+            "https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/",
+            params={"ids": pmcid, "format": "json", "tool": "zotero_mcp"},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return None
+        records = r.json().get("records", [])
+        if not records:
+            return None
+        pmid = records[0].get("pmid")
+        return str(pmid) if pmid else None
+    except Exception:
+        return None
+
+
+def _fetch_datacite_metadata(doi: str) -> dict | None:
+    """Fetch metadata from DataCite for a DOI.
+
+    DataCite issues DOIs for Zenodo, Figshare, arXiv, OSF, and many preprint
+    servers that aren't in CrossRef. Used as a fallback when CrossRef returns
+    nothing. Returns a Zotero-ready item dict, or None on failure.
+    """
+    try:
+        r = SESSION.get(
+            f"https://api.datacite.org/dois/{requests.utils.quote(doi, safe='')}",
+            headers={"User-Agent": "zotero-mcp/1.0"},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return None
+        attrs = r.json().get("data", {}).get("attributes", {}) or {}
+    except Exception:
+        return None
+    if not attrs:
+        return None
+
+    titles = attrs.get("titles") or []
+    title = (titles[0].get("title", "") if titles else "").strip()
+    title = re.sub(r"\s+", " ", title)
+
+    creators = []
+    for c in attrs.get("creators", []) or []:
+        ln = (c.get("familyName") or "").strip()
+        fn = (c.get("givenName") or "").strip()
+        if ln:
+            creators.append({"creatorType": "author", "lastName": ln, "firstName": fn})
+        elif c.get("name"):
+            creators.append({"creatorType": "author", "name": c["name"].strip()})
+
+    descriptions = attrs.get("descriptions") or []
+    abstract = ""
+    for d in descriptions:
+        if (d.get("descriptionType") or "").lower() == "abstract":
+            abstract = (d.get("description") or "").strip()
+            break
+    if not abstract and descriptions:
+        abstract = (descriptions[0].get("description") or "").strip()
+    abstract = re.sub(r"\s+", " ", abstract)
+
+    pub_year = attrs.get("publicationYear")
+    year = str(pub_year) if pub_year else (attrs.get("created") or "")[:4]
+    publisher = (attrs.get("publisher") or "").strip()
+    resource_type = (attrs.get("types") or {}).get("resourceTypeGeneral", "")
+    is_preprint = "preprint" in (resource_type or "").lower() or \
+                  "preprint" in (publisher or "").lower()
+
+    item: dict = {
+        "itemType": "preprint" if is_preprint else "journalArticle",
+        "title": title,
+        "creators": creators,
+        "date": year,
+        "DOI": doi,
+        "url": attrs.get("url", "") or f"https://doi.org/{doi}",
+        "abstractNote": abstract,
+    }
+    if is_preprint:
+        item["repository"] = publisher
+    else:
+        item["publicationTitle"] = publisher
+    return item
+
+
 def _fetch_pubmed_abstract_by_doi(doi: str) -> str | None:
     """Look up a DOI's PMID via NCBI ID converter, then fetch its abstract."""
     r = SESSION.get(
@@ -308,23 +418,77 @@ def _load_bib_ids(bib_paths: list[Path]) -> tuple[set, set]:
     return pmids, dois
 
 
-def _parse_id(s: str) -> tuple[str | None, str | None]:
-    """Classify a string as PMID or DOI. Returns (pmid, doi)."""
+def _parse_id(s: str) -> tuple[str | None, str | None, str | None]:
+    """Classify a string as PMID, DOI, or PMCID. Returns (pmid, doi, pmcid).
+
+    Accepts a wide range of identifier shapes — bare IDs, prefixed forms
+    (PMID:, doi:, PMC, arXiv:), URLs (pubmed.ncbi.nlm.nih.gov, doi.org,
+    arxiv.org, biorxiv.org, medrxiv.org, europepmc.org), and arXiv old-format
+    IDs (cs/0102016, q-bio.NC/0407023). URL fragments and query strings are
+    stripped. The caller is responsible for resolving PMCID -> PMID.
+    """
     s = s.strip()
     if not s or s.startswith("#"):
-        return None, None
-    if re.fullmatch(r"\d{5,9}", s):
-        return s, None
-    if s.startswith("10.") or s.startswith("doi:"):
-        doi = s.removeprefix("doi:").strip()
-        return None, doi
+        return None, None, None
+    # Drop URL fragment and query string to make matching more tolerant.
+    s = s.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+
+    # PMID — bare digits, "PMID:NNN", or PubMed URL.
+    pmid_prefix = re.fullmatch(r"(?:pmid[:\s]+)?(\d{5,9})", s, re.IGNORECASE)
+    if pmid_prefix:
+        return pmid_prefix.group(1), None, None
     m = re.search(r"pubmed\.ncbi\.nlm\.nih\.gov/(\d+)", s)
     if m:
-        return m.group(1), None
-    m = re.search(r"doi\.org/(10\.\S+)", s)
+        return m.group(1), None, None
+
+    # europepmc.org/article/MED/<pmid> is a PMID, not a PMCID.
+    m = re.search(r"europepmc\.org/(?:article|abstract)/MED/(\d+)", s, re.IGNORECASE)
     if m:
-        return None, m.group(1).rstrip("/")
-    return None, None
+        return m.group(1), None, None
+
+    # PMCID — "PMC1234567", "PMC:1234567", or NCBI/EuropePMC PMC URLs.
+    m = re.fullmatch(r"pmc[:\s]?(\d{3,9})", s, re.IGNORECASE)
+    if m:
+        return None, None, f"PMC{m.group(1)}"
+    m = re.search(r"(?:europepmc\.org|ncbi\.nlm\.nih\.gov)(?:/pmc)?/(?:article|articles)/"
+                  r"(?:pmc/)?(PMC\d+)",
+                  s, re.IGNORECASE)
+    if m:
+        return None, None, m.group(1).upper()
+
+    # arXiv — bare new-format (1234.5678), bare old-format (cs/0102016),
+    # prefixed forms ("arXiv:..."), or arxiv.org URLs.
+    m = re.search(r"arxiv\.org/(?:abs|pdf)/([\w\-./]+?\d{4,7})", s, re.IGNORECASE)
+    if not m:
+        m = re.fullmatch(r"(?:arxiv[:/\s])?(\d{4}\.\d{4,5})(?:v\d+)?", s, re.IGNORECASE)
+    if not m:
+        # Old-format: <archive>[.<subj>]/NNNNNNN, e.g. cs/0102016 or q-bio.NC/0407023.
+        m = re.fullmatch(r"(?:arxiv[:/\s])?([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?",
+                         s, re.IGNORECASE)
+    if m:
+        arxiv_id = m.group(1).removeprefix("v").rstrip("/")
+        # Strip a trailing ".pdf" if the URL pointed at the PDF.
+        arxiv_id = re.sub(r"\.pdf$", "", arxiv_id, flags=re.IGNORECASE)
+        return None, f"10.48550/arXiv.{arxiv_id}", None
+
+    # Generic DOI — bare ("10.xxx/..."), "doi:" prefix, doi.org URL,
+    # or bioRxiv / medRxiv / chemRxiv / Research Square URL.
+    if s.lower().startswith("doi:"):
+        return None, s[4:].strip().rstrip("/"), None
+    if s.startswith("10.") and "/" in s:
+        return None, s, None
+    m = re.search(r"doi\.org/(10\.\S+)", s, re.IGNORECASE)
+    if m:
+        return None, m.group(1).rstrip("/"), None
+    # bioRxiv / medRxiv / chemRxiv / Research Square / ResearchGate URLs that
+    # embed a DOI in the path (e.g. biorxiv.org/content/10.1101/2023.01.01.001234v1).
+    m = re.search(r"(?:biorxiv|medrxiv|chemrxiv|researchsquare|researchgate)\.[a-z.]+/"
+                  r"(?:content|articles?)/(10\.\d{4,9}/[^/\s?#v]+)",
+                  s, re.IGNORECASE)
+    if m:
+        return None, m.group(1).rstrip("/"), None
+
+    return None, None, None
 
 
 # ── BBT citekey lookup ───────────────────────────────────────────────────
@@ -624,8 +788,9 @@ def add_paper(
     item. This is the MCP equivalent of add_to_zotero.py.
 
     Args:
-        identifier: A PMID (e.g. "12345678"), DOI (e.g. "10.1038/s41588-021-00974-7"),
-            PubMed URL, or DOI URL.
+        identifier: A PMID, DOI, PMCID, or any of: PubMed/doi.org/arxiv.org/
+            biorxiv.org/medrxiv.org/europepmc.org URL; "PMID:NNN"/"doi:..."/
+            "PMC..."/"arXiv:..." prefix; bare arXiv ID (1902.09476 or cs/0102016).
         tags: Comma-separated tags to apply, e.g. "RA:schizophrenia,review".
         collections: Comma-separated Zotero collection keys to add to.
         skip_dedup: Skip deduplication checks (faster but may create duplicates).
@@ -638,9 +803,13 @@ def add_paper(
     if err:
         return {"error": err}
 
-    pmid, doi = _parse_id(identifier)
+    pmid, doi, pmcid = _parse_id(identifier)
+    if pmcid and not pmid:
+        pmid = _pmcid_to_pmid(pmcid)
+        if not pmid:
+            return {"error": f"Could not resolve {pmcid} to a PMID"}
     if not pmid and not doi:
-        return {"error": f"Cannot parse '{identifier}' as PMID or DOI"}
+        return {"error": f"Cannot parse '{identifier}' as PMID, DOI, or PMCID"}
 
     label = pmid or doi
 
@@ -696,6 +865,9 @@ def add_paper(
                 pm_abstract = _fetch_pubmed_abstract_by_doi(doi)
                 if pm_abstract and len(pm_abstract) > len(meta.get("abstractNote", "")):
                     meta["abstractNote"] = pm_abstract
+            # Fallback: DataCite catches Zenodo, Figshare, OSF, preprint servers, etc.
+            if not meta:
+                meta = _fetch_datacite_metadata(doi)
 
     if not meta:
         return {"status": "error", "message": f"No metadata found for {label}"}
@@ -784,7 +956,8 @@ def add_webpage(
         website_title: Publication name (e.g. "The Guardian", "The New York Times").
         date: Publication date (YYYY-MM-DD format preferred).
         authors: Comma-separated author/reporter names (e.g. "Jane Doe, John Smith").
-        item_type: Zotero item type — "webpage" (default) or "newspaperArticle".
+        item_type: Zotero item type — "webpage" (default), "newspaperArticle",
+            "blogPost" (Substack and other newsletter posts), or "magazineArticle".
         tags: Comma-separated tags to apply.
         collections: Comma-separated Zotero collection keys to add to.
 
@@ -823,11 +996,17 @@ def add_webpage(
         "date": date,
         "accessDate": time.strftime("%Y-%m-%d", time.localtime()),
     }
-    # Field name depends on item type
-    if item_type == "newspaperArticle":
-        meta["publicationTitle"] = website_title
-    else:
-        meta["websiteTitle"] = website_title
+    # Field name depends on item type — Zotero rejects the wrong one outright
+    # ("'websiteTitle' is not a valid field for type 'blogPost'"), so this map has
+    # to cover every type in valid_types above.
+    _CONTAINER_FIELD = {
+        "webpage":          "websiteTitle",
+        "blogPost":         "blogTitle",
+        "newspaperArticle": "publicationTitle",
+        "magazineArticle":  "publicationTitle",
+    }
+    if website_title:
+        meta[_CONTAINER_FIELD.get(item_type, "websiteTitle")] = website_title
 
     if authors:
         creators = []
@@ -937,6 +1116,13 @@ def update_item(item_key: str, fields: str) -> dict:
             headers=_zotero_headers(**{"If-Unmodified-Since-Version": str(version)}),
             timeout=15,
         )
+    if r.status_code == 409:
+        # Zotero answers 409 when the patch references a collection that is not in this library (e.g. a group
+        # library's collection key) as well as when the library is locked; name the collections so the cause is visible
+        return {"status": "error", "key": item_key,
+                "message": f"409 Conflict: check that every key in 'collections' {patch_data.get('collections')} "
+                           f"is a My Library collection (group-library keys are rejected), else the library is locked; "
+                           f"server said: {r.text[:200]}"}
     r.raise_for_status()
 
     return {"status": "updated", "key": item_key,
