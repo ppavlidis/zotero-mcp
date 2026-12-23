@@ -6,7 +6,7 @@ MCP-compatible client can search, add, update, move, and delete items
 without shelling out to standalone scripts.
 
 Usage:
-    python3 zotero_mcp.py          # run as MCP server (stdio transport)
+    zotero-mcp          # run as MCP server (stdio transport)
 
 Environment variables:
     ZOTERO_API_KEY   from https://www.zotero.org/settings/keys (read-write)
@@ -28,7 +28,7 @@ from urllib3.util.retry import Retry
 
 # Load credentials before anything that needs them
 from . import credentials as _credentials
-_credentials.load(quiet=True)
+_credentials.load(keys=["ZOTERO_API_KEY", "ZOTERO_USER_ID"], quiet=True)
 
 from mcp.server.fastmcp import FastMCP
 
@@ -552,7 +552,7 @@ def search_items(
             Leave empty for all types.
         limit: Maximum results to return (default 25, max 100).
         group_id: If provided, search this group library instead of My Library.
-            E.g. "13293" for PavLab.
+            E.g. "123456".
 
     Returns:
         {"items": [{key, title, creators, date, DOI, ...}, ...], "total": N}
@@ -680,7 +680,7 @@ def list_collections(parent_key: str = "", group_id: str = "") -> dict:
         parent_key: If provided, list only sub-collections of this collection.
             Leave empty to list top-level collections.
         group_id: If provided, list collections in this group library instead
-            of My Library. E.g. "13293" for PavLab.
+            of My Library. E.g. "123456".
 
     Returns:
         {"collections": [{key, name, parentCollection, numItems}, ...]}
@@ -727,7 +727,7 @@ def get_collection_items(
             for all types.
         limit: Maximum results (default 50, max 100).
         group_id: If provided, read from this group library instead of
-            My Library. E.g. "13293" for PavLab.
+            My Library. E.g. "123456".
 
     Returns:
         {"items": [{key, title, creators, date, DOI, ...}], "total": N}

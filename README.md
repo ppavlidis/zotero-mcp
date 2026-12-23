@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [Zotero](https://www.zo
 
 ## What it does
 
-14 MCP tools covering the Zotero Web API:
+15 MCP tools covering the Zotero Web API:
 
 **Read**
 - `search_items` — free-text search (title, creator, tags, full-text)
@@ -27,7 +27,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [Zotero](https://www.zo
 - `create_collection` — create a new collection
 - `delete_collection` — delete a collection (items are not deleted)
 
-All read and write tools accept an optional `group_id` argument to operate on group libraries instead of My Library.
+The five read tools accept an optional `group_id` argument to read a group library instead of My Library. The write tools act on My Library only.
 
 ## Install
 
@@ -127,13 +127,13 @@ If [Better BibTeX](https://retorque.re/zotero-better-bibtex/) is running in Zote
 
 ## Group libraries
 
-All tools take an optional `group_id` argument. Find a group ID by visiting `https://www.zotero.org/groups/<group-name>` and copying the numeric ID from the URL of any item.
+The read tools (`search_items`, `get_item`, `get_children`, `list_collections`, `get_collection_items`) take an optional `group_id` argument. Find a group ID by visiting `https://www.zotero.org/groups/<group-name>` and copying the numeric ID from the URL.
 
 ```python
-search_items(query="GWAS", group_id="13293")
+search_items(query="GWAS", group_id="123456")
 ```
 
-Write operations require that your API key has write access to that group.
+Writing to group libraries is not supported.
 
 ## Debugging
 
@@ -157,7 +157,7 @@ cd zotero-mcp
 pip install -e .
 ```
 
-The package is two files: `zotero_mcp/server.py` (the MCP server, ~1300 lines) and `zotero_mcp/credentials.py` (the credential loader). No test suite yet — contributions welcome.
+The package is two files: `zotero_mcp/server.py` (the MCP server) and `zotero_mcp/credentials.py` (the credential loader). No test suite yet — contributions welcome.
 
 ## Origin
 
